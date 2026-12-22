@@ -1,109 +1,101 @@
 <script setup>
-import { computed, ref, watch } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import ValueRow from './components/ValueRow.vue'
-
-// Satser for 2026. Grænser gælder personlig indkomst efter AM-bidrag.
-const satser = {
-  amb: 0.08,
-  personfradrag: 54100,
-  beskæftigelsesfradrag: 0.1275,
-  beskæftigelsesfradragMax: 63300,
-  jobfradrag: 0.045,
-  jobfradragGrænse: 235200,
-  jobfradragMax: 3100,
-  kommuneskat: 0.2452,
-  kirkeskat: 0.0074,
-  bundskat: 0.1201,
-  mellemskat: 0.075,
-  mellemskatGrænse: 641200,
-  topskat: 0.075,
-  topskatGrænse: 777900,
-  toptopskat: 0.05,
-  toptopskatGrænse: 2592700
-}
+import { kommuner } from './kommuner.js'
+import { beregn, parseBeløb, satserFor, standardÅr, årstal } from './skat.js'
 
 const formatInput = (n) => (n ? new Intl.NumberFormat('da-DK').format(n) : '')
-// Kun hele kroner: alt efter decimalkomma ignoreres, øvrige tegn (fx tusindtalspunktum) fjernes
-const parse = (text) => Number((text ?? '').split(',')[0].replace(/\D/g, ''))
+const procent = (v) => Math.min(Math.max(Number(v) || 0, 0), 100)
 
 const params = new URLSearchParams(window.location.search)
-const tekst = ref(formatInput(parse(params.get('loen'))))
-const kirke = ref(params.get('kirke') === '1')
-const lønMd = computed(() => parse(tekst.value))
+const tekst = ref(formatInput(parseBeløb(params.get('loen'))))
+const valg = reactive({
+  år: årstal.find((år) => String(år) === params.get('aar')) ?? standardÅr(),
+  kommune: Object.hasOwn(kommuner, params.get('kommune') ?? '') ? params.get('kommune') : 'Aarhus',
+  kirke: params.get('kirke') === '1',
+  atp: params.get('atp') !== '0',
+  egenPension: procent(params.get('pension')) || '',
+  firmaPension: procent(params.get('firmapension')) || '',
+  tætPåPension: params.get('senior') === '1'
+})
 
-watch([lønMd, kirke], () => {
+const input = computed(() => ({
+  ...valg,
+  løn: parseBeløb(tekst.value),
+  egenPension: procent(valg.egenPension),
+  firmaPension: procent(valg.firmaPension)
+}))
+const harPension = computed(() => input.value.egenPension + input.value.firmaPension > 0)
+
+// Kun valg, der afviger fra standard, gemmes i URL'en
+watch(input, (i) => {
   const query = new URLSearchParams()
-  if (lønMd.value) query.set('loen', lønMd.value)
-  if (kirke.value) query.set('kirke', '1')
+  if (i.løn) query.set('loen', i.løn)
+  if (i.år !== standardÅr()) query.set('aar', i.år)
+  if (i.kommune !== 'Aarhus') query.set('kommune', i.kommune)
+  if (i.kirke) query.set('kirke', '1')
+  if (!i.atp) query.set('atp', '0')
+  if (i.egenPension) query.set('pension', i.egenPension)
+  if (i.firmaPension) query.set('firmapension', i.firmaPension)
+  if (i.tætPåPension) query.set('senior', '1')
   window.history.replaceState({}, '', query.size ? `?${query}` : window.location.pathname)
 })
 
-const over = (beløb, grænse) => Math.max(beløb - grænse, 0)
-
 // Alle beløb er per måned
-const r = computed(() => {
-  const årsløn = lønMd.value * 12
-  const amb = årsløn * satser.amb
-  const personligIndkomst = årsløn - amb
-
-  const personfradrag = Math.min(satser.personfradrag, personligIndkomst)
-  const beskæftigelsesfradrag = Math.min(
-    personligIndkomst * satser.beskæftigelsesfradrag,
-    satser.beskæftigelsesfradragMax
-  )
-  const jobfradrag = Math.min(
-    over(personligIndkomst, satser.jobfradragGrænse) * satser.jobfradrag,
-    satser.jobfradragMax
-  )
-
-  const kommunalGrundlag = over(
-    personligIndkomst - beskæftigelsesfradrag - jobfradrag,
-    personfradrag
-  )
-  const kommuneskat = kommunalGrundlag * satser.kommuneskat
-  const kirkeskat = kirke.value ? kommunalGrundlag * satser.kirkeskat : 0
-  const bundskat = over(personligIndkomst, personfradrag) * satser.bundskat
-  const mellemskat = over(personligIndkomst, satser.mellemskatGrænse) * satser.mellemskat
-  const topskat = over(personligIndkomst, satser.topskatGrænse) * satser.topskat
-  const toptopskat = over(personligIndkomst, satser.toptopskatGrænse) * satser.toptopskat
-
-  const samletSkat = kommuneskat + kirkeskat + bundskat + mellemskat + topskat + toptopskat + amb
-
-  return {
-    kommuneskat: kommuneskat / 12,
-    kirkeskat: kirkeskat / 12,
-    bundskat: bundskat / 12,
-    mellemskat: mellemskat / 12,
-    topskat: topskat / 12,
-    toptopskat: toptopskat / 12,
-    amb: amb / 12,
-    samletSkat: samletSkat / 12,
-    skatteprocent: årsløn ? Math.round((samletSkat / årsløn) * 100) : 0,
-    efterSkat: (årsløn - samletSkat) / 12,
-    personfradrag: personfradrag / 12,
-    beskæftigelsesfradrag: beskæftigelsesfradrag / 12,
-    jobfradrag: jobfradrag / 12,
-    samletFradrag: (personfradrag + beskæftigelsesfradrag + jobfradrag) / 12
-  }
-})
+const r = computed(() => beregn(input.value))
+const satser = computed(() => satserFor(valg.år, valg.kommune))
 </script>
 
 <template>
   <main>
     <h1>Skatman</h1>
 
-    <div class="card center">
-      <span>Indtast månedsløn</span>
-      <input
-        v-model="tekst"
-        class="salary"
-        type="text"
-        inputmode="numeric"
-        @blur="tekst = formatInput(lønMd)"
-      />
-      <span>kr</span>
-      <label><input v-model="kirke" type="checkbox" /> Medlem af folkekirken</label>
-    </div>
+    <form class="card" @submit.prevent>
+      <div class="center">
+        <label for="loen">Månedsløn før skat</label>
+        <input
+          id="loen"
+          v-model="tekst"
+          class="salary"
+          type="text"
+          inputmode="numeric"
+          autocomplete="off"
+          @blur="tekst = formatInput(input.løn)"
+        />
+        <span>kr</span>
+      </div>
+      <div class="fields">
+        <label>
+          Kommune
+          <select v-model="valg.kommune">
+            <option v-for="(_, navn) in kommuner" :key="navn">{{ navn }}</option>
+          </select>
+        </label>
+        <label>
+          År
+          <select v-model="valg.år">
+            <option v-for="år in årstal" :key="år" :value="år">{{ år }}</option>
+          </select>
+        </label>
+        <label>
+          Egen pension (%)
+          <input
+            v-model="valg.egenPension" type="number" min="0" max="100" step="any" placeholder="0"
+          />
+        </label>
+        <label>
+          Arbejdsgivers pension (%)
+          <input
+            v-model="valg.firmaPension" type="number" min="0" max="100" step="any" placeholder="0"
+          />
+        </label>
+      </div>
+      <label class="check"><input v-model="valg.kirke" type="checkbox" /> Medlem af folkekirken</label>
+      <label class="check"><input v-model="valg.atp" type="checkbox" /> Betaler ATP (fuld tid)</label>
+      <label v-if="harPension" class="check">
+        <input v-model="valg.tætPåPension" type="checkbox" /> Højst 15 år til folkepensionsalderen
+      </label>
+    </form>
 
     <div class="card large">
       <ValueRow label="Udbetalt per måned" :value="r.efterSkat" />
@@ -113,33 +105,43 @@ const r = computed(() => {
       <div class="card">
         <h2>Skatter</h2>
         <ValueRow label="Kommuneskat" :value="r.kommuneskat" />
-        <ValueRow v-if="kirke" label="Kirkeskat" :value="r.kirkeskat" />
+        <ValueRow v-if="valg.kirke" label="Kirkeskat" :value="r.kirkeskat" />
         <ValueRow label="Bundskat" :value="r.bundskat" />
         <ValueRow label="Mellemskat" :value="r.mellemskat" />
         <ValueRow label="Topskat" :value="r.topskat" />
         <ValueRow v-if="r.toptopskat" label="Toptopskat" :value="r.toptopskat" />
         <ValueRow label="Arbejdsmarkedsbidrag" :value="r.amb" />
         <ValueRow class="total" label="Samlet" :value="r.samletSkat" />
-        <ValueRow label="Skatteprocent" :value="r.skatteprocent" suffix="%" />
+        <ValueRow label="Skatteprocent" :value="r.skatteprocent" suffix="%" :decimals="1" />
       </div>
       <div class="card">
         <h2>Fradrag</h2>
         <ValueRow label="Personfradrag" :value="r.personfradrag" />
         <ValueRow label="Beskæftigelsesfradrag" :value="r.beskæftigelsesfradrag" />
         <ValueRow label="Jobfradrag" :value="r.jobfradrag" />
+        <ValueRow v-if="harPension" label="Ekstra pensionsfradrag" :value="r.pensionsfradrag" />
         <ValueRow class="total" label="Samlet" :value="r.samletFradrag" />
+        <template v-if="r.pension || r.atp">
+          <h2 class="next">Trukket før skat</h2>
+          <ValueRow v-if="r.pension" label="Egen pension" :value="r.pension" />
+          <ValueRow v-if="r.atp" label="ATP" :value="r.atp" />
+        </template>
       </div>
     </div>
 
     <div class="card">
-      <h2>Satser 2026</h2>
-      <ValueRow label="Kommuneskat (Aarhus)" :value="satser.kommuneskat * 100" suffix="%" />
-      <ValueRow label="Kirkeskat (Aarhus)" :value="satser.kirkeskat * 100" suffix="%" />
-      <ValueRow label="Bundskat" :value="satser.bundskat * 100" suffix="%" />
-      <ValueRow label="Mellemskat" :value="satser.mellemskat * 100" suffix="%" />
-      <ValueRow label="Topskat" :value="satser.topskat * 100" suffix="%" />
-      <ValueRow label="Toptopskat" :value="satser.toptopskat * 100" suffix="%" />
-      <ValueRow label="Arbejdsmarkedsbidrag" :value="satser.amb * 100" suffix="%" />
+      <h2>Satser {{ valg.år }}</h2>
+      <ValueRow :label="`Kommuneskat (${valg.kommune})`" :value="satser.kommuneskat * 100" suffix="%" :decimals="2" />
+      <ValueRow :label="`Kirkeskat (${valg.kommune})`" :value="satser.kirkeskat * 100" suffix="%" :decimals="2" />
+      <ValueRow label="Bundskat" :value="satser.bundskat * 100" suffix="%" :decimals="2" />
+      <ValueRow label="Mellemskat (efter skatteloft)" :value="satser.mellemskat * 100" suffix="%" :decimals="2" />
+      <ValueRow label="Topskat" :value="satser.topskat * 100" suffix="%" :decimals="2" />
+      <ValueRow label="Toptopskat" :value="satser.toptopskat * 100" suffix="%" :decimals="2" />
+      <ValueRow label="Arbejdsmarkedsbidrag" :value="satser.amb * 100" suffix="%" :decimals="2" />
+      <p class="note">
+        Vejledende beregning for lønmodtagere. Øvrige fradrag, fx befordring, fagforening og renter,
+        og særlige fradrag for seniorer og enlige forsørgere er ikke medregnet.
+      </p>
     </div>
 
     <footer>
@@ -198,9 +200,34 @@ h2 {
   font-size: 1.25rem;
   text-align: right;
 }
-label {
+.fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
+  gap: 0.75rem 1rem;
+  margin: 1rem 0;
+}
+.fields input,
+.fields select {
   display: block;
-  margin-top: 0.5rem;
+  width: 100%;
+  height: 2.5rem;
+  padding: 0 0.5rem;
+  background: white;
+  border: 1px solid #e5e7eb;
+  border-radius: 0.375rem;
+  font: inherit;
+}
+.check {
+  display: block;
+  margin-top: 0.25rem;
+}
+.next {
+  margin-top: 1rem;
+}
+.note {
+  margin: 0.75rem 0 0;
+  color: #4b5563;
+  font-size: 0.875rem;
 }
 .columns {
   display: flex;
@@ -219,8 +246,12 @@ label {
 }
 .row {
   display: flex;
+  gap: 0.75rem;
   justify-content: space-between;
   align-items: center;
+}
+.row > :last-child {
+  white-space: nowrap;
 }
 .total {
   margin-top: 0.75rem;

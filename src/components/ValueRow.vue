@@ -1,11 +1,13 @@
 <script setup>
-defineProps({
+const props = defineProps({
   label: String,
   value: Number,
-  suffix: { type: String, default: 'kr' }
+  suffix: { type: String, default: 'kr' },
+  decimals: { type: Number, default: 0 }
 })
 
-const format = new Intl.NumberFormat('da-DK', { maximumFractionDigits: 2 }).format
+const format = (n) =>
+  new Intl.NumberFormat('da-DK', { maximumFractionDigits: props.decimals }).format(n)
 </script>
 
 <template>
